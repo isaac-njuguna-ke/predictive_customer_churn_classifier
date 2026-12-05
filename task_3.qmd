@@ -1,0 +1,429 @@
+---
+title: "Predictive Customer Churn Classifier (Random Forest & XGBoost)"
+author: "Isaac Njunguna"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    toc-title: "Contents"
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    code-tools: true
+    page-layout: full
+    smooth-scroll: true
+    embed-resources: true
+execute:
+  eval: true
+  echo: true
+  warning: false
+  message: false
+---
+## Introduction
+Customer churn refers to the situation where customers discontinue their subscription or stop using a company's services.In the telecommunication industry customer churn is a major challenge because losing existing customers can reduce revenue and increase the cost of acquiring new customers.
+This project aims to develop a machine learning classification system that predicts whether a telecommunication customers is likely to leave the company.The analysis uses the Telco customer churn dataset which contains customer demographic information,subscription details,services used and billing information.
+Two machine learning algorithms Random Forest and XGBoost will be developed and compared to identify the most effective model for predicting customer churn. 
+
+## Objective
+Train  an ensemble machine learning model to predict customer churn using telecom subscription records.we will preprocess categorical features with OneHotEncoder,balance class distribution with SMOTE or class weighting,train Random Forest and XGBoost classifiers and evaluate ROC-AUC curve (>80%)
+
+## Import Libraries
+```{python}
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from sklearn.model_selection import train_test_split, StratifiedKFold, cross_val_score,RandomizedSearchCV
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.impute import SimpleImputer
+from sklearn.ensemble import RandomForestClassifier, VotingClassifier
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    roc_curve,
+    auc,
+    confusion_matrix,
+    classification_report,
+    ConfusionMatrixDisplay
+)
+
+from imblearn.over_sampling import SMOTE
+from imblearn.pipeline import Pipeline as ImbPipeline
+from xgboost import XGBClassifier
+
+```
+
+## Load the dataset
+```{python}
+df=pd.read_csv("Telco-Customer-Churn.csv")
+df.head()
+```
+**Examine the dataset structure**
+```{python}
+df.info()
+```
+**Dataset dimensions**
+```{python}
+#check the number of rows and columns
+print("Dataset shape:",df.shape)
+print("Total customers:",df.shape[0])
+print("Total features:",df.shape[1])
+#display the last 5 records
+df.tail()
+```
+**Generate descriptive statistics for all variables**
+```{python}
+df.describe(include='all')
+```
+
+## Data cleaning and preprocessing
+We identify and correct problems in the dataset before using it to train machine learning models.
+```{python}
+#create a copy of original data 
+df_clean=df.copy()
+df_clean.head()
+```
+**check for missing values**
+```{python}
+missing_values=df_clean.isnull().sum()
+missing_values
+```
+**Check for blank spaces**
+```{python}
+for column in df_clean.select_dtypes(
+    include=['object','str']
+  ).columns:
+  blank_count=(
+    df_clean[column].astype(str).str.strip().eq('').sum()
+  )
+  if blank_count>0:
+    print(column,":",blank_count,"blank values"
+  )
+```
+**convert blanks to NaN**
+```{python}
+#replace blank strings with NaN
+df_clean["TotalCharges"]=(df_clean["TotalCharges"].astype(str).str.strip().replace("",np.nan)
+)
+#Convert TotalCharges to numerical format
+df_clean['TotalCharges']=pd.to_numeric(
+  df_clean['TotalCharges'],errors='coerce'
+)
+#check the new datatype
+print(df_clean['TotalCharges'].dtype)
+#replace misssing values with zero
+df_clean['TotalCharges']=(df_clean['TotalCharges'].fillna(0))
+#verify missing values
+print("missing TotalCharges after replacement:",df_clean['TotalCharges'].isnull().sum())
+```
+- pd.to_numeric() converts txt values into numerical values
+- errors='coerce' converts values that cannot be interpreted as numbers into missingt values (NaN)
+**check duplicate records**
+```{python}
+#duplicate records
+duplicate_count=df_clean.duplicated().sum()
+duplicate_count
+```
+```{python}
+#duplicate customer IDs
+duplicate_ids=df_clean['customerID'].duplicated().sum()
+duplicate_ids
+```
+```{python}
+df_clean.info()
+```
+
+## Target variable distribution and class imbalance analysis
+**Objective** Determine how many customers stayed with the telecom company and how many left.This is important because the project requires us to address class imbalance using SMOTE or class weighting
+```{python}
+#count the No of customers in each churn catogory
+Churn_counts=df_clean['Churn'].value_counts()
+Churn_counts
+##percentage for each churn category
+Churn_percentage=(
+  df_clean['Churn'].value_counts(normalize=True)*100
+)
+Churn_percentage
+```
+```{python}
+##visualize customer distribution
+plt.figure(figsize=(8,5))
+sns.countplot(
+  data=df_clean,
+  x='Churn'
+)
+plt.title('customer churn distribution')
+plt.xlabel('Churn status')
+plt.ylabel('Number of customers')
+plt.show()
+```
+The bar chart illustrate the distribution of customers based on their churn status.The graph shows that majority of customers did not leave the company while a smaller proportion discontinued their subscription.
+This indicates that the dataset has an imbalanced target varibales because the number of customers who did not churn is significantly higher than the number than the number of customers who churned
+
+## categorical feature preprocessing using OneHotEncoder
+We convert categorical data into numerical values so that machine learning model can understand them
+```{python}
+# Select categorical columns
+categorical_cols = df_clean.select_dtypes(
+    include=['object']
+).columns.tolist()
+
+# Remove customerID and Churn
+categorical_cols = [
+    col for col in categorical_cols
+    if col not in ['customerID', 'Churn']
+]
+
+# Initialize OneHotEncoder
+encoder = OneHotEncoder(
+    drop='first',
+    handle_unknown='ignore',
+    sparse_output=False
+)
+
+# Encode categorical features
+encoded_data = encoder.fit_transform(
+    df_clean[categorical_cols]
+)
+
+# Convert encoded data into DataFrame
+encoded_df = pd.DataFrame(
+    encoded_data,
+    columns=encoder.get_feature_names_out(categorical_cols),
+    index=df_clean.index
+)
+
+# Display encoded data
+print(encoded_df.head())
+
+# Display shape
+print("Encoded data shape:", encoded_df.shape)
+
+```
+The encoding process creates separate binary columns for each category assigning 1 when a catogory is present and 0 otherwise
+**preparing the target variable**
+```{python}
+# Encode the target variable
+y = df_clean['Churn'].map({'No': 0, 'Yes': 1}).astype(int)
+
+# Combine numerical and encoded categorical features
+x = pd.concat([
+    df_clean.drop(columns=categorical_cols + ['customerID', 'Churn']),
+    encoded_df
+], axis=1)
+
+# Check the dataset
+print("Features shape:", x.shape)
+print("Target shape:", y.shape)
+```
+
+## Handle class  imbalance using SMOTE
+```{python}
+##split the dataset into training and testing sets
+x_train,x_test,y_train,y_test=train_test_split(
+  x,y,
+  test_size=0.2,
+  random_state=42,
+  stratify=y
+)
+#apply SMOTE to training data only
+smote=SMOTE(random_state=42)
+x_train_smote,y_train_smote=smote.fit_resample(x_train,y_train)
+
+print("Before SMOTE:")
+print(y_train.value_counts())
+
+print("\nAfter SMOTE:")
+print(y_train_smote.value_counts())
+
+print("\nTraining shape:",x_train_smote.shape)
+print("\nTesting shape:",x_test.shape)
+
+```
+**SMOTE class balancing analysis:-**The original training dataset shows an imbalance between customers who churned and those who did not churn.There are 4139 customers in calss 0 and 1495 customers in class 1 before balancing.
+
+To address this imbalance the Synthetic Minority Over-Sampling Technique(SMOTE) was applied to the training dataset.SMOTE generates synthetic samples for the majority class to achieve a balanced class distribution.
+
+This helps the machine learning models learn from both classes more effectively and reduces the risks of biased predictions towards the majority class
+
+## Random Forest Classification
+```{python}
+rf_model=RandomForestClassifier(
+  n_estimators=100,
+  random_state=42,
+  class_weight=None
+)
+#train the model
+rf_model.fit(x_train_smote,y_train_smote)
+#make predictions
+rf_predictions=rf_model.predict(x_test)
+#predictions probabilities
+rf_probabilities=rf_model.predict_proba(x_test)[:,1]
+print("Random Forest model trained successfully!")
+```
+RF is an ensemble machine learning algorithm that combines multiple decision trees to make predictions.in this project RF classifier is trained using the balanced training dataset obtained through SMOTE
+The model learns patterns from customers subscription records and predicts wether a customer is likely to churn.The trained model is then used to predict customer churn on the testing dataset
+
+## Evaluate the Random Forest model
+```{python}
+#calculate the accuracy
+rf_accuracy=accuracy_score(y_test,rf_predictions)
+print("Random Forest Model Evaluation")
+print("Accuracy:",rf_accuracy)
+
+#classification report
+print("\nClassification Report:")
+print(classification_report(y_test,rf_predictions))
+
+#confusion matrix
+print("\nConfusion Matrix:")
+print(confusion_matrix(y_test,rf_predictions))
+
+#ROC-AUC score
+print("\nROC-AUC score:")
+print(roc_auc_score(y_test,rf_probabilities))
+```
+**Interpretation:-**The RF classification model achieved an accuracy of approximately 77.999% and ROC-AUC score of 0.822.
+The model perfomed better in identifying customers who did not churn than customers who churned
+
+The classification reports shows a precision of 0.60 and a recall of 0.50 for the churn class.This indicates that the model still has challenges identifying customers who are likely to leave the company.
+
+The confusion matrix shows that 186 customers who churned were correctly identified while 188 actual churn cases wre incorrectly classified as non-churning customers
+
+Overall the RF model demonstrates good predictive ability although further improvements is needed to inrease the detection of customers likely to churn.
+
+## Train the XGBoost model
+```{python}
+#initialize XGBoost classifier
+xgb_model=XGBClassifier(
+  n_estimators=200,
+  learning_rate=0.05,
+  max_depth=4,
+  subsample=0.8,
+  colsample_bytree=0.8,
+  random_state=42,
+  eval_metric='logloss'
+)
+#train the model
+xgb_model.fit(x_train_smote,y_train_smote)
+#make predictions
+xgb_predictions=xgb_model.predict(x_test)
+#predict probabilities
+xgb_probabilities=xgb_model.predict_proba(x_test)[:,1]
+
+print("XGBoost Model trained seccessfully!")
+```
+## Evaluate the XGBoost model
+```{python}
+print("Accuracy:",accuracy_score(y_test,xgb_predictions))
+
+print("\nClassification Report",classification_report(y_test,xgb_predictions))
+
+print("\nConfusion matrix:",confusion_matrix(y_test,xgb_predictions))
+
+print("\nROC-AUC score:",roc_auc_score(y_test,xgb_probabilities))
+
+```
+
+## Plot ROC curves
+```{python}
+#random forest ROC curve 
+rf_fpr,rf_tpr,_=roc_curve(y_test,rf_probabilities)
+rf_auc=auc(rf_fpr,rf_tpr)
+
+#XGBoost ROC curve
+xgb_fpr,xgb_tpr,_=roc_curve(y_test,xgb_probabilities)
+xgb_auc=auc(xgb_fpr,xgb_tpr)
+
+#plot both curves
+plt.figure(figsize=(8,6))
+plt.plot(rf_fpr,rf_tpr,
+  label=f'Random Forest(AUC={rf_auc:.3f}')
+
+plt.plot(xgb_fpr,xgb_tpr,
+  label=f'XGBoost(AUC={xgb_auc:.3f})')
+
+plt.plot([0,1],[0,1], linestyle='--',
+  label='Random Guess'
+)
+
+plt.xlabel('False Positive Rate')
+plt.ylabel('True Positive Rate')
+plt.title('ROC Curve Comparison')
+
+plt.legend()
+plt.grid(True)
+plt.show()
+```
+**Interpretation:-**
+- Both models perform better than random guessing
+- XGBoost is currently the better performing model based on ROC-AUC.This means XGBoost has aslightly better ability to distinguish between customers who will churn and those who will not.
+
+## Generate feature importance
+Since XGBoost achieved the higher ROC-AUC score(0.843)lets use it for our main feature importance analysis.
+```{python}
+#extract feature importance
+importance=xgb_model.feature_importances_
+
+#create feature importance dataframe
+feature_importance=pd.DataFrame({
+  'Feature':x_train.columns,
+  'Importance':importance
+})
+#sort features by importance
+feature_importance=feature_importance.sort_values(
+  by='Importance',ascending=False
+)
+#Display the top features 
+top_10_features=feature_importance.head(10)
+
+print("Top 10 most important feature:",top_10_features)
+
+```
+
+**create the bar chart**
+```{python}
+#Plot Top 10 Feature Importance
+
+plt.figure(figsize=(10, 6))
+
+sns.barplot(
+    data=top_10_features,
+    x='Importance',
+    y='Feature'
+)
+
+plt.title('Top 10 Most Important Features - XGBoost')
+plt.xlabel('Feature Importance Score')
+plt.ylabel('Features')
+plt.tight_layout()
+
+plt.show()
+```
+**Feature Importance Analysis**
+The feature importance analysis was conducted using the XGBoost classifier to identify the most influential variables in predicting customer churn.
+
+The results indicate that PaymentMethod_Electronic check is the most important feature, followed by Contract_Two year and Contract_One year. InternetService_Fiber optic also contributes significantly to the model's predictive performance.
+
+Other important variables include PaperlessBilling_Yes, Dependents_Yes, OnlineSecurity_Yes, TechSupport_Yes and customer tenure.
+
+These findings suggest that payment methods, contract arrangements, internet services and customer support-related factors provide valuable information when predicting customer churn.
+
+Overall, the analysis highlights the importance of understanding customer payment preferences, contract types and service experiences when developing customer retention strategies.
+
+## Project Conclusion
+The project successfully developed Random Forest and XGBoost models to predict customer churn. XGBoost achieved better performance, with an accuracy of 79.3% and an ROC-AUC score of 0.843. The results demonstrate the potential of machine learning in identifying customers at risk of leaving and supporting effective customer retention strategies.
+
+## Recommendations
+- Improve payment options to enhance customer convenience.
+- Encourage long-term subscriptions through attractive contract benefits.
+- Improve internet service quality and technical support.
+- Use predictive analytics to identify and retain customers at risk of churning.
+- Further optimize the models to improve prediction performance.
